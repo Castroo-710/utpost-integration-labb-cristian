@@ -11,7 +11,7 @@ Vi ärvde en klient utan ett enda test och ett API vars kontrakt bara fanns i hu
 ## Nivåer
 - **Enhet (Vitest):** funktioner utan Vue i sig – `lib/tours.ts` (höjdmeter, formatering), senare validering och datum. Millisekunder, inga mockar.
 - **Komponent (Vitest + Vue Testing Library):** vyerna. Rendera, fråga som en användare (`getByRole`, `getByLabelText`), interagera med `user-event`. API-modulen mockad.
-- **API (från M5):** integrationstester mot GraphQL-servern med riktig databas, i pipelinen. Inte nu.
+- **API (integration, M5):** Vitest i `api/` mot GraphQL-servern via `yoga.fetch`, med riktiga Postgres och MongoDB. Körs lokalt med `npm run test:api` och i pipelinen av jobbet **Integration**.
 - **E2E:** inte förrän M6. Då ett smoke-test mot staging.
 
 ## Karta: vad testas var
@@ -26,6 +26,7 @@ Vi ärvde en klient utan ett enda test och ett API vars kontrakt bara fanns i hu
 | `api.ts` | ingen egen | tre rader; testas indirekt genom komponenttesterna | – |
 | Inloggning (Pinia-store) | enhet på storen | logik utan UI; komponenttest på LoginView när den portas | nej |
 | Routern | ingen | Vue Routers beteende är inte vårt att testa | – |
+| GraphQL-API:et: N+1, inloggning, Mongo-loggar | integration | bara ett test mot det riktiga API:et ser antalet databasfrågor och att data kommer från rätt databas | ja, 7 st i `api/src/graphql/server.test.js` |
 
 ## Regler
 - En PR mergas bara när pipelinen är grön **och** ny logik har ett test som visar vad den ska göra.
@@ -45,5 +46,23 @@ Vue Router och Pinia (de har egna tester), CSS och klassnamn, exakt DOM-struktur
 ## Konsekvenser
 Vi får skriva en label på varje formulärfält (annars hittar inte testet det) – det är en fördel, inte en kostnad. Komponenttester tar sekunder, inte millisekunder: håll dem få och riktade. Den dagen API:et mockas på ett annat sätt (MSW?) skrivs den här filen om.
 
+## Integrationstesterna (M5)
+
+`api/src/graphql/server.test.js`, **7 tester, ca 0,7 s i pipelinen och 2,4 s lokalt** (`Tests 7 passed (7)`):
+
+| Test | Vad det skyddar |
+|---|---|
+| turlistan med användare kostar två databasfrågor, inte 51 | **regressionstestet för N+1** (skuld 6): `extensions.databasfragor` ska vara 2. Med loadern bortkopplad i `Tour.user`: `expected 51 to be 2` |
+| turlistan med alla relationer kostar en fråga per relation | samma sak för `guide`, `photos` och `logs` (högst 5). Utan loadern blev det 54 |
+| createTour utan token ger UNAUTHENTICATED och skriver ingenting | **inloggningskravet**, och att inget hamnar i databasen |
+| createTour med token skapar turen åt den inloggade | att `user` kommer från token och inte från indata |
+| en turs mätpunkter läses ur MongoDB och stämmer med Postgres | att migreringen och `Tour.logs` hänger ihop |
+| guide(slug) hittar en guide, och en okänd slug är null | kontraktet: saknas betyder `null`, inte fel |
+| ett fält som inte finns i schemat ger errors och ingen data | att schemat är kontraktet |
+
+**Varför riktig databas och inte en mock?** En mockad `query` svarar vad vi säger åt den. Den hade aldrig sett att `Tour.user` gör 50 frågor i stället för en, att `where id = any($1)` returnerar raderna i en annan ordning, eller att loggarna i MongoDB inte stämmer med Postgres. Det är precis de felen de här testerna finns för.
+
+Kräver `ssr.resolve.conditions: ['module', 'node']` i `api/vitest.config.js`. Utan den finns `graphql` i två kopior, och testet för inloggningskravet får `INTERNAL_SERVER_ERROR` i stället för `UNAUTHENTICATED` (provat).
+
 ## Kommandon
-`npm test` (en gång, som i pipelinen) · `npm run test:watch --workspace=client`
+`npm test` (klientens tester, en gång, som i pipelinen) · `npm run test:watch --workspace=client` · `npm run test:api` (integrationstesterna, kräver `docker compose up -d postgres mongo`, `npm run seed` och `npm run migrate:logs`)
