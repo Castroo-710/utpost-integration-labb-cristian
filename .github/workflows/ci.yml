@@ -1,6 +1,7 @@
 # Utpost – CI (M1, utbyggd i M4)
 # Varje PR mot main och varje push till main: lint, formatkontroll, typkontroll, tester och bygge.
-# Rött någonstans = PR:en får inte mergas (branch protection kräver "Kvalitet", "Bygg" och "Image").
+# Rött någonstans = PR:en får inte mergas (branch protection kräver "Kvalitet", "Bygg", "Image" och "Integration").
+# M5: jobbet Integration kör integrationstesterna mot riktiga Postgres och MongoDB (services).
 # M4: jobbet Image bygger Docker-imagerna. På PR byggs de bara (går Dockerfilen igenom?),
 # på main byggs de och publiceras i GHCR, taggade med commitens sha.
 name: CI
@@ -51,6 +52,51 @@ jobs:
           name: client-dist
           path: client/dist
           retention-days: 7
+
+  integration:
+    name: Integration
+    runs-on: ubuntu-latest # parallellt med Kvalitet och Bygg
+    # Databaserna startas som containrar bredvid jobbet och kastas när jobbet är klart.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: utpost
+          POSTGRES_PASSWORD: utpost
+          POSTGRES_DB: utpost
+        ports:
+          - 5432:5432
+        # Jobbets steg startar först när databasen svarar
+        options: >-
+          --health-cmd "pg_isready -U utpost -d utpost"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+      mongo:
+        image: mongo:8.2
+        env:
+          MONGO_INITDB_ROOT_USERNAME: utpost
+          MONGO_INITDB_ROOT_PASSWORD: utpost
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.runCommand({ ping: 1 }).ok'"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      # Stegen kör direkt på runnern, inte i compose-nätverket. Därför localhost, och
+      # containerns egen port 5432 (5433 finns bara på våra datorer).
+      DATABASE_URL: postgres://utpost:utpost@localhost:5432/utpost
+      MONGO_URL: mongodb://utpost:utpost@localhost:27017/utpost?authSource=admin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # Databaserna är tomma när jobbet startar: tabeller och testdata först,
+      # sedan turloggarna till MongoDB (Tour.logs läser därifrån).
+      - run: npm run seed
+      - run: npm run migrate:logs
+      - run: npm run test:api
 
   image:
     name: Image
